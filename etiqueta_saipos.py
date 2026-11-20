@@ -4,7 +4,10 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "255"
+VERSION = "256"
+# v256 (20/11/26): caixas .14 voltam para etiquetas 80x30 mm (gap aproximado de 3 mm); restaura
+# o layout compacto comprovado, preservando fila atual, regras de itens/pagamento, QR por produto,
+# numeracao e impressao direta ZPL. CO LOVE .24 permanece em 50x25 mm.
 # v255: filas vazias desaceleram ate 5s; lotes continuam em 1s e erros usam backoff.
 # v252: indice da caixa (1/2, 2/2...) maior nas duas tarjas, conforme previa aprovada.
 # v251: caixas com margens laterais de 3 mm e superior/inferior de 4 mm;
@@ -344,7 +347,7 @@ PASTA_SAIPOS = os.path.join(PASTA_DOWNLOADS, "saipos")  # ENTRADA do Saipos Prin
 # NOSSOS arquivos de dados (filas pro CO LOVE) ficam FORA da pasta do Saipos Printer, pra nao poluir a entrada dele:
 PASTA_FILA = os.path.join(os.path.expanduser("~"), "colove_fila")
 NOME_IMPRESSORA = "ELGIN L42PRO FULL"
-LARGURA_MM = 100; ALTURA_MM = 100; DPI = 203
+LARGURA_MM = 80; ALTURA_MM = 30; DPI = 203
 LARGURA_PX = int(LARGURA_MM * DPI / 25.4)
 ALTURA_PX = int(ALTURA_MM * DPI / 25.4)
 LOG_FILE = os.path.join(PASTA_DOWNLOADS, "etiqueta_saipos_log.txt")
@@ -1838,26 +1841,23 @@ QR_BORDA_ESQ_PX = 8   # v216: QR a 1 mm da borda esquerda
 def gerar_etiqueta(numero_pedido, pizza_num, total_pizzas, display_items, total_entrega,
                    pag_cat, pag_dados, balcao, canal, codigo_canal, nome_cliente, hora_pedido,
                    qr_texto=None, unitario=False):
-    """Recompõe a etiqueta dentro das margens, sem cortar nem deformar o QR."""
+    """v256: etiqueta de caixas 80x30 mm, com margem lateral segura para a L42PRO .14."""
     lateral = round(3 * DPI / 25.4)
-    superior = round(4 * DPI / 25.4)
-    miolo = _gerar_etiqueta_conteudo(
+    miolo = _gerar_etiqueta_compacta(
         numero_pedido, pizza_num, total_pizzas, display_items, total_entrega,
         pag_cat, pag_dados, balcao, canal, codigo_canal, nome_cliente, hora_pedido,
-        qr_texto, unitario, LARGURA_PX - 2 * lateral, ALTURA_PX - superior)
+        qr_texto, unitario, LARGURA_PX - 2 * lateral, ALTURA_PX)
     img = Image.new("RGB", (LARGURA_PX, ALTURA_PX), "white")
-    img.paste(miolo, (lateral, superior))
+    img.paste(miolo, (lateral, 0))
     return img
 
 
-def _gerar_etiqueta_conteudo(numero_pedido, pizza_num, total_pizzas, display_items, total_entrega,
+def _gerar_etiqueta_compacta(numero_pedido, pizza_num, total_pizzas, display_items, total_entrega,
                    pag_cat, pag_dados, balcao, canal, codigo_canal, nome_cliente, hora_pedido,
-                   qr_texto, unitario, largura_px, altura_px):
-    """v14.4 - Rodape simetrico + N colunas adaptativas + distribuicao balanceada.
-    v204: unitario=True -> o produto (pizza doce/salgada ou Pote Dip) ocupa o bloco principal;
-    qr_texto -> QR no canto inferior direito (a faixa do rodape e o meio encolhem pra ele)."""
-    # Dimensões locais: não altera constantes globais nem interfere em outras threads.
-    LARGURA_PX, ALTURA_PX = largura_px, altura_px
+                   qr_texto=None, unitario=False, largura_px=None, altura_px=None):
+    """Layout compacto comprovado para etiquetas de caixas 80x30 mm."""
+    LARGURA_PX = int(largura_px or globals()["LARGURA_PX"])
+    ALTURA_PX = int(altura_px or globals()["ALTURA_PX"])
     img = Image.new("RGB", (LARGURA_PX, ALTURA_PX), "white")
     draw = ImageDraw.Draw(img)
     margem_e = 16
@@ -1917,7 +1917,7 @@ def _gerar_etiqueta_conteudo(numero_pedido, pizza_num, total_pizzas, display_ite
         except: lh = fs + 8
         return lh + 4
 
-    h_header = 62
+    h_header = calc_h_barra(header_texto, fs_header)
 
     # ============================================================
     # 2. Monta texto do RODAPE (simetria: teto = fs_header)
@@ -1959,7 +1959,7 @@ def _gerar_etiqueta_conteudo(numero_pedido, pizza_num, total_pizzas, display_ite
         fh = cf(fs)
         try:
             bb = draw.textbbox((0,0), texto, font=fh)
-            y = y_start + (h - (bb[3]-bb[1]))//2 - bb[1]
+            y = y_start + (h - (bb[3]-bb[1]))//2 - 2
         except: y = y_start + 2
         draw.text((x_ini + margem_e, y), texto, fill="white", font=fh)
 
@@ -1974,32 +1974,19 @@ def _gerar_etiqueta_conteudo(numero_pedido, pizza_num, total_pizzas, display_ite
             except Exception: dy = 0
             draw.text((x_ini + margem_e, y_start + 3 + n * passo + dy), t, fill="white", font=fh)
 
-    def render_cabecalho(y_start, altura, teto_numero):
-        numero = f"#{num_padded}"
-        fracao = " · " + str(partes[1])
-        infos = partes[2:-1] if hora_pedido else partes[2:]
-        info = " · " + " · ".join(str(p) for p in infos)
-        hora = str(hora_pedido or "")
-        limite = LARGURA_PX - 2 * margem_e
-        for reducao in range(40):
-            fn = cf(max(14, teto_numero - reducao))
-            ff = cf(max(12, (42 if teto_numero == 48 else 40) - reducao))
-            fi = cf(max(10, 28 - reducao))
-            wn, wf, wi, wh = (draw.textlength(t, font=f) for t, f in ((numero, fn), (fracao, ff), (info, fi), (hora, fi)))
-            if wn + wf + wi + wh + (36 if hora else 16) <= limite:
-                break
-        draw.rectangle((0, y_start, LARGURA_PX - 1, y_start + altura - 1), fill="black")
-        def escrever(t, x, f):
-            bb = draw.textbbox((0, 0), t, font=f)
-            draw.text((x - bb[0], y_start + (altura - bb[3] + bb[1]) // 2 - bb[1]),
-                      t, fill="white", font=f)
-        escrever(numero, margem_e, fn)
-        escrever(fracao, margem_e + wn + 8, ff)
-        escrever(info, margem_e + wn + wf + 16, fi)
-        if hora:
-            escrever(hora, LARGURA_PX - margem_e - wh, fi)
-
-    render_cabecalho(0, h_header, 48)
+    if hora_pedido and header_texto.endswith(" - " + hora_pedido):
+        # v212: hora encostada na borda direita (foge das linhas queimadas da cabeca da .14)
+        render_barra(header_texto[:-len(" - " + hora_pedido)], 0, h_header, fs_header)
+        fh = cf(fs_header)
+        try:
+            bb = draw.textbbox((0, 0), hora_pedido, font=fh)
+            y = (h_header - (bb[3]-bb[1]))//2 - 2
+            x = LARGURA_PX - HORA_BORDA_DIR_PX - (bb[2] - bb[0]) - bb[0]
+        except Exception:
+            y = 2; x = LARGURA_PX - HORA_BORDA_DIR_PX - 60
+        draw.text((x, y), hora_pedido, fill="white", font=fh)
+    else:
+        render_barra(header_texto, 0, h_header, fs_header)
 
     # ============================================================
     # 4. Separa itens em blocos: pizzas salgadas (com sabores e bordas juntas)
@@ -2055,127 +2042,118 @@ def _gerar_etiqueta_conteudo(numero_pedido, pizza_num, total_pizzas, display_ite
 
 
     # ============================================================
-    # 5. Layout 100x100 (v229): QR/resumo no alto, produto no meio,
-    #    bebidas separadas embaixo e pedido repetido no rodape.
+    # 5. Escolhe N colunas (2-5) - prefere 2, sobe se fonte < LIMIAR
     # ============================================================
-    principal_raw = []
-    for bloco in blocos_salgadas:
-        principal_raw.extend(bloco)
-    # Observacoes, doces e dips que nao forem o produto unitario continuam no
-    # bloco principal; refrigerantes ficam exclusivamente no bloco inferior.
-    principal_raw.extend(fixo_outros)
-    principal_raw.extend(fixo_brotos)
-    principal_raw.extend(fixo_dips)
-    bebidas_raw = list(fixo_bebidas)
-
-    y_meta = h_header + 4
-    x_qr = QR_BORDA_ESQ_PX
-    if qr_img:
-        img.paste(qr_img.convert("RGB"), (x_qr, y_meta))
-        x_resumo = x_qr + qr_lado + 8
-    else:
-        x_resumo = 0
-
-    # A antiga linha do rodape (ITENS + pagamento) agora fica logo abaixo
-    # da linha superior, ao lado do unico QR.
-    render_rodape(rodape_linhas, y_meta, h_rodape, fs_rodape,
-                  x_ini=x_resumo, x_fim=LARGURA_PX)
-
-    altura_meta = max(qr_lado if qr_img else 0, h_rodape)
-    y_conteudo = y_meta + altura_meta + 6
-
-    # Duas faixas inferiores mais altas e com fonte um pouco maior:
-    # resumo de itens/pagamento + repeticao do cabecalho do pedido.
-    h_resumo_inferior = h_rodape + 10
-    fs_resumo_inferior = fs_rodape + 3
-    h_header_inferior = 48
-    fs_header_inferior = fs_header + 2
-    y_header_inferior = ALTURA_PX - ETIQ_MARGEM_INFERIOR_PX - 1 - h_header_inferior
-    y_resumo_inferior = y_header_inferior - h_resumo_inferior - 3
-    altura_util = max(1, y_resumo_inferior - y_conteudo - 4)
-    largura_conteudo = LARGURA_PX - margem_e - margem_d
+    y_meio = h_header + 4
+    altura_meio = ALTURA_PX - h_rodape - y_meio - 4
+    largura_total = LARGURA_PX - margem_e - margem_d - reserva_qr
 
     def wrap_col(col_raw, col_w, fi, fs, fb):
-        """Quebra as linhas respeitando a fonte de item, sabor e borda."""
         out = []
         for tipo, txt in col_raw:
-            fonte = fi if tipo == "item" else (fb if tipo == "borda" else fs)
-            for linha in word_wrap(txt, draw, fonte, col_w):
-                out.append((tipo, linha))
+            fu = fi if tipo == "item" else (fb if tipo == "borda" else fs)
+            for l in word_wrap(txt, draw, fu, col_w): out.append((tipo, l))
         return out
 
-    def preparar_texto(bloco_raw, max_w, max_h, teto):
-        """Maior fonte que cabe no retangulo, medindo e quebrando as linhas reais."""
-        if not bloco_raw or max_w <= 0 or max_h <= 0:
-            return None
-        for sz in range(teto, 9, -1):
-            fi = cf(sz); fsab = cf(max(sz - 2, 8)); fb = cf(max(sz - 3, 8))
-            linhas = wrap_col(bloco_raw, max_w, fi, fsab, fb)
+    def distribuir_balanceado(blocos, fixo, n):
+        """Distribui blocos de pizzas salgadas em n colunas via greedy.
+        Fixo (outros+brotos+bebidas) vai NO FINAL da ultima coluna, garantindo
+        que a bebida seja sempre o ultimo item. O greedy considera o peso do
+        fixo ao decidir pra onde cada pizza vai (pra manter balanceamento)."""
+        if n <= 0: return []
+        cols = [[] for _ in range(n)]
+        fixo_len = len(fixo)
+        for b in blocos:
+            def custo(i):
+                return len(cols[i]) + (fixo_len if i == n - 1 else 0)
+            idx = min(range(n), key=custo)
+            cols[idx].extend(b)
+        cols[-1].extend(fixo)
+        return cols
+
+    def testar_n_colunas(n, max_fonte=42):
+        if n <= 0: return 0, None
+        col_w_n = largura_total // n
+        col_max_w = col_w_n - 8
+        cols = distribuir_balanceado(blocos_salgadas, fixo_dir, n)
+        if any(len(c) == 0 for c in cols) and n > 2:
+            return 0, None  # coluna vazia em 3+ eh desperdicio
+        for sz in range(max_fonte, 9, -1):
+            fi = cf(sz); fsab = cf(max(sz-1, 8)); fb = cf(max(sz-2, 8))
             try:
-                bb = draw.textbbox((0, 0), "Ag", font=fi)
-                lh = (bb[3] - bb[1]) + max(4, sz // 10)
-            except Exception:
-                lh = sz + max(4, sz // 10)
-            if len(linhas) * lh <= max_h:
-                return {"linhas": linhas, "lh": lh, "fi": fi, "fsab": fsab, "fb": fb}
-        return None
+                bb = draw.textbbox((0,0), "Ag", font=fi); lh = (bb[3]-bb[1]) + 4
+            except: lh = sz + 4
+            cols_w = [wrap_col(c, col_max_w, fi, fsab, fb) for c in cols]
+            max_linhas = max([len(c) for c in cols_w] + [1])
+            if max_linhas * lh <= altura_meio:
+                return sz, {
+                    "n": n, "col_w": col_w_n, "cols_w": cols_w,
+                    "lh": lh, "fi": fi, "fsab": fsab, "fb": fb
+                }
+        return 0, None
 
-    def desenhar_bloco(preparado, x, y, w, h):
-        if not preparado:
-            return
-        linhas = preparado["linhas"]; lh = preparado["lh"]
-        yy = y + max(0, (h - len(linhas) * lh) // 2)
-        for tipo, txt in linhas:
-            fonte = preparado["fi"] if tipo == "item" else (
-                preparado["fb"] if tipo == "borda" else preparado["fsab"])
-            draw.text((x, yy), txt, fill="black", font=fonte)
-            yy += lh
-
-    if bebidas_raw:
-        # A faixa de bebidas cresce quando houver muitas linhas, mas nunca toma
-        # mais de 42% da area util. O produto continua sendo a informacao principal.
-        f_estimativa = cf(30)
-        linhas_principal = wrap_col(principal_raw, largura_conteudo, f_estimativa, f_estimativa, f_estimativa)
-        linhas_bebidas = wrap_col(bebidas_raw, largura_conteudo, f_estimativa, f_estimativa, f_estimativa)
-        peso_principal = max(2, len(linhas_principal))
-        peso_bebidas = max(2, len(linhas_bebidas))
-        fracao_bebidas = peso_bebidas / float(peso_principal + peso_bebidas)
-        fracao_bebidas = max(0.24, min(0.42, fracao_bebidas))
-        altura_bebidas = max(80, int(altura_util * fracao_bebidas))
-        altura_principal = max(1, altura_util - altura_bebidas - 6)
-        y_bebidas = y_conteudo + altura_principal + 6
-
-        # Linha simples separa claramente pizza/pote das bebidas.
-        draw.line([(margem_e, y_bebidas), (LARGURA_PX - margem_d, y_bebidas)],
-                  fill="black", width=2)
-
-        prep_principal = preparar_texto(principal_raw, largura_conteudo,
-                                        altura_principal, teto=64)
-        prep_bebidas = preparar_texto(bebidas_raw, largura_conteudo,
-                                      altura_bebidas - 4, teto=46)
-        desenhar_bloco(prep_principal, margem_e, y_conteudo,
-                       largura_conteudo, altura_principal)
-        desenhar_bloco(prep_bebidas, margem_e, y_bebidas + 4,
-                       largura_conteudo, altura_bebidas - 4)
+    # v204: etiqueta de um produto sem bebida/obs -> uma coluna so (fonte maior)
+    sz1, dados1 = (testar_n_colunas(1) if (unitario and not fixo_dir) else (0, None))
+    # Prefere 2 col se fonte >= LIMIAR; senao busca o N que da fonte maior
+    sz2, dados2 = testar_n_colunas(2)
+    if sz1 > 0:
+        sz_itens, dados = sz1, dados1
+    elif sz2 >= LIMIAR_2COL:
+        sz_itens, dados = sz2, dados2
     else:
-        prep_principal = preparar_texto(principal_raw, largura_conteudo,
-                                        altura_util, teto=64)
-        desenhar_bloco(prep_principal, margem_e, y_conteudo,
-                       largura_conteudo, altura_util)
+        melhor = (sz2, dados2) if sz2 > 0 else (0, None)
+        for n in range(3, 6):
+            sz, d = testar_n_colunas(n)
+            if sz > melhor[0]:
+                melhor = (sz, d)
+        sz_itens, dados = melhor
 
-    # Repete a faixa de ITENS/pagamento embaixo, sem repetir o QR.
-    render_rodape(rodape_linhas, y_resumo_inferior, h_resumo_inferior,
-                  fs_resumo_inferior, x_ini=0, x_fim=LARGURA_PX)
+    # ============================================================
+    # 6. Renderiza o MEIO (colunas) e divisorias
+    # ============================================================
+    if dados:
+        n = dados["n"]; col_w = dados["col_w"]; lh = dados["lh"]
+        fi = dados["fi"]; fsab = dados["fsab"]; fb = dados["fb"]
 
-    # Repete o número com destaque moderado também na tarja inferior.
-    render_cabecalho(y_header_inferior, h_header_inferior, 44)
+        # Divisorias pontilhadas entre colunas
+        x0 = reserva_qr if (qr_img and QR_LADO_ESQ) else 0
+        for c in range(1, n):
+            x_div = x0 + margem_e + col_w * c
+            for dy in range(0, altura_meio, 6):
+                draw.line([(x_div, y_meio+dy), (x_div, y_meio+dy+3)], fill="black", width=1)
+
+        # Texto de cada coluna
+        for i, col in enumerate(dados["cols_w"]):
+            x_col = x0 + margem_e + col_w * i + (4 if i > 0 else 0)
+            y = y_meio
+            for tipo, txt in col:
+                fu = fi if tipo == "item" else (fb if tipo == "borda" else fsab)
+                draw.text((x_col, y), txt, fill="black", font=fu)
+                y += lh
+
+    # ============================================================
+    # 7. Renderiza RODAPE (faixa preta embaixo)
+    # ============================================================
+    if qr_img:
+        y_qr = ALTURA_PX - qr_lado - QR_BORDA_INF_PX
+        if QR_LADO_ESQ:
+            render_rodape(rodape_linhas, ALTURA_PX - h_rodape, h_rodape, fs_rodape, x_ini=reserva_qr)
+            x_qr = QR_BORDA_ESQ_PX
+            draw.rectangle([(0, y_qr - 2), (x_qr + qr_lado + 2, ALTURA_PX)], fill="white")
+        else:
+            render_rodape(rodape_linhas, ALTURA_PX - h_rodape, h_rodape, fs_rodape, x_fim=LARGURA_PX - reserva_qr)
+            x_qr = LARGURA_PX - qr_lado - QR_BORDA_DIR_PX
+            draw.rectangle([(x_qr - 2, y_qr - 2), (LARGURA_PX, ALTURA_PX)], fill="white")
+        img.paste(qr_img.convert("RGB"), (x_qr, y_qr))
+    else:
+        render_rodape(rodape_linhas, ALTURA_PX - h_rodape, h_rodape, fs_rodape)
 
     return img
 
 
 
 def _imprimir_caixa_direto(img, ip):
-    """v227: envia o bitmap 100x100 em ZPL direto para a L42PRO (sem rasterizacao do driver Windows)."""
+    """Envia o bitmap 80x30 em ZPL direto para a L42PRO .14 (sem rasterizacao do driver Windows)."""
     import socket
     w, h = img.size
     bytes_linha = (w + 7) // 8
@@ -2224,7 +2202,7 @@ def imprimir_etiqueta(img, printer_name=None, larg=None, alt=None):
     larg = larg if larg else LARGURA_PX
     alt = alt if alt else ALTURA_PX
 
-    # v227: somente CAIXAS 100x100. Nao faz fallback automatico para o driver:
+    # v256: somente CAIXAS 80x30. Nao faz fallback automatico para o driver:
     # se a rede falhar, devolve False para o pedido voltar a fila sem imprimir uma etiqueta cortada.
     if img.size == (LARGURA_PX, ALTURA_PX):
         with _print_lock:
@@ -2513,8 +2491,8 @@ _LOVELABEL_SEEN = {}
 _LOVELABEL_DEDUP_S = 5
 
 # --- Impressoras achadas pelo IP FIXO na rede (o nome no Windows varia por PC) ---
-# Caixas (comandas) 100x100mm  e  Producao do CO LOVE 50x25mm sao 2 impressoras de rede.
-IP_IMPRESSORA_CAIXAS   = "192.168.1.14"   # etiquetas das caixas de pizza (100x100)
+# Caixas 80x30mm e Producao do CO LOVE 50x25mm sao 2 impressoras de rede.
+IP_IMPRESSORA_CAIXAS   = "192.168.1.14"   # etiquetas das caixas de pizza (80x30)
 IP_IMPRESSORA_PRODUCAO = "192.168.1.24"   # etiquetas de validade CO LOVE (50x25)
 IP_IMPRESSORA_COMANDA  = "192.168.1.222"  # comanda em cupom estilo Saipos (Elgin i8, 80mm)
 
@@ -2617,7 +2595,7 @@ def _impressora_caixas(fallback=NOME_IMPRESSORA):
             if nome24 and (CAIXAS_NA_PRODUCAO == "sempre" or _ip_responde(IP_IMPRESSORA_PRODUCAO)):
                 escolha = nome24
     if escolha != _caixas_ultima:
-        onde = "PRODUCAO .24 (papel 100x100)" if escolha and escolha == _cache_impressora_ip.get(IP_IMPRESSORA_PRODUCAO) else "CAIXAS .14"
+        onde = "PRODUCAO .24 (fallback desativado)" if escolha and escolha == _cache_impressora_ip.get(IP_IMPRESSORA_PRODUCAO) else "CAIXAS .14 (papel 80x30)"
         log(f"  CAIXAS: etiquetas das caixas indo pra '{escolha}' -> {onde}")
         try: sofia_evento("caixas_impressora", impressora=escolha, detalhe=onde)
         except Exception: pass
