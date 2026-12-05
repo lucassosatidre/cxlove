@@ -4,7 +4,8 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "256"
+VERSION = "257"
+# v257: reserva temporaria por comanda e confirmacao por etiqueta na fila do Mana.
 # v256 (20/11/26): caixas .14 voltam para etiquetas 80x30 mm (gap aproximado de 3 mm); restaura
 # o layout compacto comprovado, preservando fila atual, regras de itens/pagamento, QR por produto,
 # numeracao e impressao direta ZPL. CO LOVE .24 permanece em 50x25 mm.
@@ -3053,7 +3054,8 @@ def gerar_etiqueta_mesa(mesa, display_i, idx, total, nome_conta="", hora="", lar
     img = img.convert("L").point(lambda p: 255 if p > 70 else 0).convert("RGB")
     return img
 
-def imprimir_etiquetas_mesa(mesa, display, hora="", nome_conta="", origem="MANA", pedido=None, seq=None, total=None, qr=None):
+def imprimir_etiquetas_mesa(mesa, display, hora="", nome_conta="", origem="MANA", pedido=None,
+                            seq=None, total=None, qr=None, enviadas=0, confirmar_envio=None):
     """Imprime as etiquetas de mesa de um display (uma por pizza/pote) na impressora de PRODUCAO.
     Devolve (impressas, total). total=0 quando nao ha pizza/pote. impressas<total = falhou."""
     unidades = etiquetas_mesa_unidades(display)
@@ -3067,8 +3069,8 @@ def imprimir_etiquetas_mesa(mesa, display, hora="", nome_conta="", origem="MANA"
         log(f"  MESA {mesa}: impressora de PRODUCAO ({IP_IMPRESSORA_PRODUCAO}) nao encontrada neste PC - {n} etiqueta(s) nao impressas")
         sofia_evento("mesa_sem_impressora", pedido, detalhe=IP_IMPRESSORA_PRODUCAO, origem=origem)
         return 0, n
-    ok = 0
-    for i, (display_i, _qr) in enumerate(unidades, start=1):
+    ok = enviadas
+    for i, (display_i, _qr) in enumerate(unidades[enviadas:], start=enviadas + 1):
         try:
             item_i = display_i[0] if display_i else {}
             if item_i.get("etiqueta_n") and item_i.get("etiqueta_de"):
@@ -3086,6 +3088,11 @@ def imprimir_etiquetas_mesa(mesa, display, hora="", nome_conta="", origem="MANA"
         except Exception as e:
             log(f"  ERRO etiqueta de mesa {i}/{n} MESA {mesa}: {e}")
             sofia_evento("mesa_etiqueta_erro", pedido, etiqueta=i, total=n, impressora=impressora, origem=origem, mesa=str(mesa), detalhe=e)
+            if confirmar_envio is not None:
+                break  # o progresso na fila representa uma sequência sem lacunas
+        else:
+            if confirmar_envio is not None:
+                confirmar_envio(i)
         if i < n: time.sleep(0.3)
     return ok, n
 
@@ -3132,51 +3139,84 @@ def mesa_display_do_mana(items):
 def _mesa_hora(iso):
     return _prod_hora_br(iso) if iso else ""
 
+def _mesa_confirmar_envio(reserva, enviadas):
+    # Se só a resposta HTTP se perdeu, repetir o mesmo progresso é seguro.
+    for tentativa in range(2):
+        try:
+            if _mana_rpc("etiqueta_mesa_progresso_v2", dict(reserva, p_enviadas=enviadas)):
+                return
+        except Exception:
+            if tentativa == 0:
+                continue
+            raise
+        break
+    raise RuntimeError("reserva expirada ou progresso recusado pelo Mana")
+
+
 def mesa_processar_pendentes(pendentes, pc):
-    """Reivindica e imprime comandas pendentes, inclusive as criadas antes do boot.
-    A RPC só retorna comandas recentes ainda não reivindicadas."""
-    impressas = 0
+    """Devolve False para dar preferência aos outros PCs quando este falha."""
     for c in (pendentes or []):
         cid = c.get("comanda_id")
-        if not cid: continue
-        try:
-            if not _mana_rpc("etiqueta_mesa_reivindicar", {"p_comanda": cid, "p_pc": pc[:80], "p_por_item": True}):
-                continue   # outro PC pegou
-        except Exception as e:
-            log(f"  MESA: reivindicar falhou ({e})"); continue
+        if not cid:
+            continue
+        if not _ip_responde(IP_IMPRESSORA_PRODUCAO, cache_s=0):
+            log(f"  MESA: PC fora da fila, impressora de produção {IP_IMPRESSORA_PRODUCAO} sem resposta")
+            sofia_evento("mesa_sem_impressora", impressora=IP_IMPRESSORA_PRODUCAO, detalhe="sem resposta na rede antes da reserva")
+            return False
+        r = _mana_rpc("etiqueta_mesa_reservar_v2", {"p_comanda": cid, "p_pc": pc[:80]})
+        if not r:
+            continue
+        reserva = {"p_comanda": cid, "p_token": r["token"]}
+        enviadas = r["enviadas"]
         mesa = mesa_real(c)
-        display = mesa_display_do_mana(c.get("items"))
         try:
-            ok, n = imprimir_etiquetas_mesa(mesa, display, hora=_mesa_hora(c.get("received_at")), origem="MANA",
-                                            seq=c.get("pizza_seq"), total=c.get("pizza_total"),
-                                            qr=c.get("etiqueta_qr") or etiqueta_mesa_qr(cid))
+            display = mesa_display_do_mana(c.get("items"))
+            _mesa_confirmar_envio(reserva, enviadas)
+            ok, n = imprimir_etiquetas_mesa(
+                mesa, display, hora=_mesa_hora(c.get("received_at")), origem="MANA",
+                seq=c.get("pizza_seq"), total=c.get("pizza_total"),
+                qr=c.get("etiqueta_qr") or etiqueta_mesa_qr(cid), enviadas=enviadas,
+                confirmar_envio=lambda i: _mesa_confirmar_envio(reserva, i),
+            )
         except Exception as e:
-            ok, n = 0, 1; log(f"  ERRO etiqueta de mesa {mesa}: {e}")
-        if n and ok < n:
-            try: _mana_rpc("etiqueta_mesa_devolver", {"p_comanda": cid})   # volta pra fila: outro PC/ciclo imprime
-            except Exception: pass
-        else:
-            impressas += ok
-    return impressas
+            # Se houve envio e a confirmação falhou, a reserva vence sozinha.
+            log(f"  MESA {mesa}: erro na reserva ou confirmação de impressão: {e}")
+            sofia_evento("mesa_confirmacao_erro", detalhe=f"mesa {mesa}, comanda {cid}: {e}")
+            return False
+        if n and ok == n:
+            continue
+        try:
+            if not _mana_rpc("etiqueta_mesa_liberar_v2", reserva):
+                raise RuntimeError("reserva expirada ou já substituída")
+            log(f"  MESA {mesa}: impressão incompleta, devolvida à fila")
+            sofia_evento("mesa_devolvida", detalhe=f"mesa {mesa}, comanda {cid}: {ok}/{n}")
+        except Exception as e:
+            log(f"  MESA {mesa}: devolução falhou, reserva vencerá: {e}")
+            sofia_evento("mesa_devolver_erro", detalhe=f"mesa {mesa}, comanda {cid}: {e}")
+        return False
+    return True
+
 
 def mesa_poll_loop():
-    """v215: todo PC que enxerga a impressora de PRODUCAO (.24) pergunta ao Mana pelas pizzas de mesa e imprime."""
     pc = _nome_deste_pc()
     avisou = 0
     while True:
         try:
             time.sleep(MESA_POLL_INTERVAL)
-            if ETIQUETA_MESA != "sim": continue
+            if ETIQUETA_MESA != "sim":
+                continue
             if not (_nome_por_ip(IP_IMPRESSORA_PRODUCAO) or _instalar_impressora_24()):
                 if time.time() - avisou > 1800:
-                    avisou = time.time(); log(f"  MESA: este PC nao enxerga a impressora de producao ({IP_IMPRESSORA_PRODUCAO}) - fora da fila de mesa")
+                    avisou = time.time()
+                    log(f"  MESA: este PC não enxerga a impressora de produção ({IP_IMPRESSORA_PRODUCAO})")
                 continue
-            pendentes = _mana_rpc("etiqueta_mesa_pendentes")
-            if not pendentes: continue
-            mesa_processar_pendentes(pendentes, pc)
+            pendentes = _mana_rpc("etiqueta_mesa_pendentes_v2")
+            if pendentes and not mesa_processar_pendentes(pendentes, pc):
+                time.sleep(30)
         except Exception as e:
             if time.time() - avisou > 600:
-                avisou = time.time(); log(f"  MESA: fila do Mana indisponivel ({e})")
+                avisou = time.time()
+                log(f"  MESA: fila do Mana indisponível ({e})")
 
 
 class SaiposHandler(FileSystemEventHandler):
