@@ -31,34 +31,36 @@ PENDENTES = [
 class EtiquetaMesaTest(unittest.TestCase):
     def setUp(self):
         self.chamadas = []; self.rpcs = []
-        self._orig = (MOD._nome_por_ip, MOD.imprimir_etiqueta_producao, MOD.time.sleep, MOD._mana_rpc, MOD._instalar_impressora_24)
+        self._orig = (MOD._nome_por_ip, MOD.imprimir_etiqueta_producao, MOD.time.sleep, MOD._mana_rpc, MOD._instalar_impressora_24, MOD._ip_responde)
         MOD._nome_por_ip = lambda ip: "producao 24 (etiquetas)" if ip == MOD.IP_IMPRESSORA_PRODUCAO else None
         MOD.imprimir_etiqueta_producao = lambda img, imp, copias=1: self.chamadas.append((imp, img.size))
         MOD.time.sleep = lambda s: None
         MOD._instalar_impressora_24 = lambda: None
+        MOD._ip_responde = lambda *args, **kwargs: True
         def rpc(nome, body=None, timeout=8):
             self.rpcs.append((nome, body))
-            if nome == "etiqueta_mesa_reivindicar": return body["p_comanda"] != "ja-pego"
-            return None
+            if nome == "etiqueta_mesa_reservar_v2":
+                return None if body["p_comanda"] == "ja-pego" else {"token": "reserva", "enviadas": 0}
+            return True
         MOD._mana_rpc = rpc
 
     def tearDown(self):
-        MOD._nome_por_ip, MOD.imprimir_etiqueta_producao, MOD.time.sleep, MOD._mana_rpc, MOD._instalar_impressora_24 = self._orig
+        MOD._nome_por_ip, MOD.imprimir_etiqueta_producao, MOD.time.sleep, MOD._mana_rpc, MOD._instalar_impressora_24, MOD._ip_responde = self._orig
 
     def test_uma_comanda_do_mana_uma_etiqueta_na_24(self):
         imp = MOD.mesa_processar_pendentes(PENDENTES, "PC-TESTE")
-        self.assertEqual(imp, 3)
+        self.assertTrue(imp)
         self.assertEqual(len(self.chamadas), 3)                       # gigante 64, broto 64, gigante 43 (bebida nao vira etiqueta)
         self.assertTrue(all(c[0] == "producao 24 (etiquetas)" and c[1] == (MOD.CO_LOVE_LARGURA_PX, MOD.CO_LOVE_ALTURA_PX) for c in self.chamadas))
-        reiv = [b["p_comanda"] for n, b in self.rpcs if n == "etiqueta_mesa_reivindicar"]
+        reiv = [b["p_comanda"] for n, b in self.rpcs if n == "etiqueta_mesa_reservar_v2"]
         self.assertEqual(reiv, [p["comanda_id"] for p in PENDENTES])  # reivindica ANTES de imprimir, cada uma
-        self.assertFalse(any(n == "etiqueta_mesa_devolver" for n, _ in self.rpcs))
+        self.assertFalse(any(n == "etiqueta_mesa_liberar_v2" for n, _ in self.rpcs))
 
     def test_comanda_pendente_de_antes_do_boot_tambem_imprime(self):
         imp = MOD.mesa_processar_pendentes(PENDENTES[:1], "PC-TESTE")
-        self.assertEqual(imp, 1)
+        self.assertTrue(imp)
         self.assertEqual(len(self.chamadas), 1)
-        self.assertFalse(any(b["p_pc"].endswith("/adotada") for n, b in self.rpcs if n == "etiqueta_mesa_reivindicar"))
+        self.assertFalse(any(b["p_pc"].endswith("/adotada") for n, b in self.rpcs if n == "etiqueta_mesa_reservar_v2"))
 
     def test_chave_publica_pertence_ao_projeto_consultado(self):
         payload = MOD.MANA_ANON.split(".")[1]
@@ -67,14 +69,14 @@ class EtiquetaMesaTest(unittest.TestCase):
 
     def test_outro_pc_ja_pegou_nao_imprime(self):
         p = [dict(PENDENTES[0], comanda_id="ja-pego")]
-        self.assertEqual(MOD.mesa_processar_pendentes(p, "PC-TESTE"), 0)
+        self.assertTrue(MOD.mesa_processar_pendentes(p, "PC-TESTE"))
         self.assertEqual(self.chamadas, [])
 
     def test_sem_impressora_devolve_pra_fila(self):
         MOD._nome_por_ip = lambda ip: None
         imp = MOD.mesa_processar_pendentes(PENDENTES[:1], "PC-TESTE")
-        self.assertEqual(imp, 0)
-        self.assertEqual([b["p_comanda"] for n, b in self.rpcs if n == "etiqueta_mesa_devolver"], [PENDENTES[0]["comanda_id"]])
+        self.assertFalse(imp)
+        self.assertEqual([b["p_comanda"] for n, b in self.rpcs if n == "etiqueta_mesa_liberar_v2"], [PENDENTES[0]["comanda_id"]])
 
     def test_erro_driver_nao_confirma_e_devolve_a_comanda(self):
         # Exercita a funcao real de impressao, nao um mock que ja levanta erro.
@@ -82,18 +84,18 @@ class EtiquetaMesaTest(unittest.TestCase):
         ui = MagicMock()
         ui.CreateDC.return_value.CreatePrinterDC.side_effect = RuntimeError('driver indisponivel')
         with patch.dict(sys.modules, {'win32ui': ui, 'win32gui': MagicMock(), 'win32con': MagicMock()}), patch.object(MOD, '_ip_responde', return_value=True), patch.object(MOD, 'sofia_evento') as evento:
-            self.assertEqual(MOD.mesa_processar_pendentes(PENDENTES[:1], 'PC-TESTE'), 0)
-            self.assertEqual([b['p_comanda'] for n, b in self.rpcs if n == 'etiqueta_mesa_devolver'], [PENDENTES[0]['comanda_id']])
+            self.assertFalse(MOD.mesa_processar_pendentes(PENDENTES[:1], 'PC-TESTE'))
+            self.assertEqual([b['p_comanda'] for n, b in self.rpcs if n == 'etiqueta_mesa_liberar_v2'], [PENDENTES[0]['comanda_id']])
             self.assertNotIn('mesa_etiqueta_ok', [c.args[0] for c in evento.call_args_list])
 
     def test_impressora_fora_da_rede_nao_cria_trabalho_no_spooler(self):
         MOD.imprimir_etiqueta_producao = self._orig[1]
         ui = MagicMock()
         with patch.dict(sys.modules, {'win32ui': ui}), patch.object(MOD, '_ip_responde', return_value=False) as rede:
-            self.assertEqual(MOD.mesa_processar_pendentes(PENDENTES[:1], 'PC-TESTE'), 0)
+            self.assertFalse(MOD.mesa_processar_pendentes(PENDENTES[:1], 'PC-TESTE'))
             ui.CreateDC.assert_not_called()
             rede.assert_called_once_with(MOD.IP_IMPRESSORA_PRODUCAO, cache_s=0)
-            self.assertEqual([b['p_comanda'] for n, b in self.rpcs if n == 'etiqueta_mesa_devolver'], [PENDENTES[0]['comanda_id']])
+            self.assertEqual(self.rpcs, [])
 
     def test_erro_durante_envio_ao_driver_tambem_devolve(self):
         from PIL import ImageWin
@@ -103,10 +105,10 @@ class EtiquetaMesaTest(unittest.TestCase):
         dc.GetDeviceCaps.side_effect = [MOD.CO_LOVE_LARGURA_PX, MOD.CO_LOVE_ALTURA_PX]
         dc.EndDoc.side_effect = RuntimeError('falha de spooler')
         with patch.dict(sys.modules, {'win32ui': ui, 'win32gui': MagicMock(), 'win32con': MagicMock()}), patch.object(MOD, '_ip_responde', return_value=True), patch.object(MOD, '_devmode_papel', return_value=None), patch.object(ImageWin, 'Dib'), patch.object(MOD, 'sofia_evento') as evento:
-            self.assertEqual(MOD.mesa_processar_pendentes(PENDENTES[:1], 'PC-TESTE'), 0)
+            self.assertFalse(MOD.mesa_processar_pendentes(PENDENTES[:1], 'PC-TESTE'))
             dc.DeleteDC.assert_called_once()
             self.assertNotIn('mesa_etiqueta_ok', [c.args[0] for c in evento.call_args_list])
-            self.assertEqual([b['p_comanda'] for n, b in self.rpcs if n == 'etiqueta_mesa_devolver'], [PENDENTES[0]['comanda_id']])
+            self.assertEqual([b['p_comanda'] for n, b in self.rpcs if n == 'etiqueta_mesa_liberar_v2'], [PENDENTES[0]['comanda_id']])
 
     def test_desenho_usa_seq_total_do_mana(self):
         d = MOD.mesa_display_do_mana(PENDENTES[1]["items"])
@@ -173,33 +175,51 @@ class TestEtiquetaMesaPorItem(unittest.TestCase):
     def setUp(self):
         self.desenhos = []; self.rpcs = []
         self._orig = (MOD._nome_por_ip, MOD.imprimir_etiqueta_producao, MOD.time.sleep, MOD._mana_rpc,
-                      MOD._instalar_impressora_24, MOD.gerar_etiqueta_mesa)
+                      MOD._instalar_impressora_24, MOD.gerar_etiqueta_mesa, MOD._ip_responde)
         MOD._nome_por_ip = lambda ip: "producao 24 (etiquetas)" if ip == MOD.IP_IMPRESSORA_PRODUCAO else None
         MOD.imprimir_etiqueta_producao = lambda img, imp, copias=1: None
         MOD.time.sleep = lambda s: None
         MOD._instalar_impressora_24 = lambda: None
+        MOD._ip_responde = lambda *args, **kwargs: True
         orig = MOD.gerar_etiqueta_mesa
         def desenha(mesa, display_i, idx, total, **kw):
             self.desenhos.append((MOD._mesa_nome_produto(display_i[0]), idx, total, kw.get("qr")))
             return orig(mesa, display_i, idx, total, **kw)
         MOD.gerar_etiqueta_mesa = desenha
         def rpc(nome, body=None, timeout=8):
-            self.rpcs.append((nome, body)); return True if nome == "etiqueta_mesa_reivindicar" else None
+            self.rpcs.append((nome, body))
+            if nome == "etiqueta_mesa_reservar_v2":
+                return {"token": "reserva", "enviadas": 0}
+            return True
         MOD._mana_rpc = rpc
 
     def tearDown(self):
         (MOD._nome_por_ip, MOD.imprimir_etiqueta_producao, MOD.time.sleep, MOD._mana_rpc,
-         MOD._instalar_impressora_24, MOD.gerar_etiqueta_mesa) = self._orig
+         MOD._instalar_impressora_24, MOD.gerar_etiqueta_mesa, MOD._ip_responde) = self._orig
 
     def test_mesa10_cada_item_com_seu_qr_e_numero_da_mesa(self):
-        self.assertEqual(MOD.mesa_processar_pendentes(MESA10, "PC-TESTE"), 3)
+        self.assertTrue(MOD.mesa_processar_pendentes(MESA10, "PC-TESTE"))
         self.assertEqual(self.desenhos, [
             ("PIZZA GIGANTE", 1, 3, "EQ859739EEC9"),
             ("POTE DIP CATUPIRY", 2, 3, "EQ15CED7534D"),
             ("PIZZA BROTO", 3, 3, "EQ9CBB0209D5"),
         ])
-        reiv = [b for n, b in self.rpcs if n == "etiqueta_mesa_reivindicar"]
-        self.assertTrue(all(b.get("p_por_item") is True for b in reiv))
+        reiv = [b for n, b in self.rpcs if n == "etiqueta_mesa_reservar_v2"]
+        self.assertEqual(len(reiv), 2)
+        progresso = [b["p_enviadas"] for n, b in self.rpcs if n == "etiqueta_mesa_progresso_v2"]
+        self.assertEqual(progresso, [0, 1, 2, 0, 1])
+
+    def test_outro_pc_retoma_apenas_a_etiqueta_faltante(self):
+        def rpc(nome, body=None, timeout=8):
+            self.rpcs.append((nome, body))
+            if nome == "etiqueta_mesa_reservar_v2":
+                return {"token": "segunda-reserva", "enviadas": 1}
+            return True
+        MOD._mana_rpc = rpc
+        self.assertTrue(MOD.mesa_processar_pendentes(MESA10[:1], "PC-TESTE"))
+        self.assertEqual(self.desenhos, [("POTE DIP CATUPIRY", 2, 3, "EQ15CED7534D")])
+        progresso = [b["p_enviadas"] for n, b in self.rpcs if n == "etiqueta_mesa_progresso_v2"]
+        self.assertEqual(progresso, [1, 2])
 
     def test_qty_2_vira_duas_etiquetas_com_codigos_diferentes(self):
         itens = [{"qty": 2, "nome": "Borda Dip Cheddar", "tipo": "dip", "sabores": [],
