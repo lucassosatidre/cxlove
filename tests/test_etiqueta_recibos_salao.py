@@ -10,11 +10,17 @@ mod = importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
 
 class Recibos(unittest.TestCase):
  def test_destinos_exatos(self):
-  self.assertEqual(mod.SALAO_DESTINOS,{'copa':'192.168.1.250','caixa_salao':'192.168.1.168'})
+  self.assertEqual(mod.SALAO_DESTINOS,{'copa':'192.168.1.250','copa_refis':'192.168.1.207','caixa_salao':'192.168.1.168'})
  def test_nao_manda_bebida_caixa(self):
   with self.assertRaises(ValueError): mod.salao_processar_recibo({'tipo':'bebidas','destino':'caixa_salao'})
  def test_nao_manda_fiscal_copa(self):
   with self.assertRaises(ValueError): mod.salao_processar_recibo({'tipo':'fiscal','destino':'copa'})
+ def test_refil_envia_para_cozinha_brotos(self):
+  with patch('socket.create_connection') as conexao,patch.object(mod,'log'),patch.object(mod.time,'sleep'):
+   mod.salao_processar_recibo({'id':'teste-refil','tipo':'bebidas','destino':'copa_refis',
+    'itens':[{'nome':'Refil de Cerveja','qty':1}]})
+   conexao.assert_called_once_with(('192.168.1.207',9100),timeout=8)
+   conexao.return_value.__enter__.return_value.shutdown.assert_called_once()
  def test_bebida_envia_para_copa(self):
   with patch('socket.create_connection') as conexao,patch.object(mod,'log'),patch.object(mod.time,'sleep'):
    mod.salao_processar_recibo({'tipo':'bebidas','destino':'copa','cliente':'Mesa 1 · LC',

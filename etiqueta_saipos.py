@@ -4,7 +4,8 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "257"
+VERSION = "258"
+# v258: destino separado para os cupons de refil na Cozinha Brotos.
 # v257: reserva temporaria por comanda e confirmacao por etiqueta na fila do Mana.
 # v256 (20/11/26): caixas .14 voltam para etiquetas 80x30 mm (gap aproximado de 3 mm); restaura
 # o layout compacto comprovado, preservando fila atual, regras de itens/pagamento, QR por produto,
@@ -3944,7 +3945,11 @@ def _impressora_caixas_deste_pc():
     return None
 
 # v233: recibos separados da fila de etiquetas; destinos fixos autorizados.
-SALAO_DESTINOS = {"copa": "192.168.1.250", "caixa_salao": "192.168.1.168"}
+SALAO_DESTINOS = {
+    "copa": "192.168.1.250",
+    "copa_refis": "192.168.1.207",
+    "caixa_salao": "192.168.1.168",
+}
 
 def salao_bitmap(img):
     """MP-4200 TH: GS v 0 em blocos <=512 linhas, seguido de avanço e corte parcial."""
@@ -4340,7 +4345,7 @@ def salao_processar_recibo(pedido):
     import socket
     destino = pedido.get("destino"); ip = SALAO_DESTINOS.get(destino)
     if not ip: raise ValueError("Destino de impressao inválido")
-    if pedido.get("tipo") == "bebidas" and destino != "copa": raise ValueError("Bebida fora da copa")
+    if pedido.get("tipo") == "bebidas" and destino not in ("copa", "copa_refis"): raise ValueError("Bebida fora da copa")
     if pedido.get("tipo") in ("resumo","fiscal") and destino != "caixa_salao": raise ValueError("Conta fora do caixa")
     if pedido.get("tipo") not in ("bebidas","resumo","fiscal"): raise ValueError("Tipo inválido")
     img = salao_fiscal_img(pedido.get("url")) if pedido.get("tipo") == "fiscal" else salao_resumo_img(pedido)
