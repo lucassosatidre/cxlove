@@ -4,7 +4,8 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "258"
+VERSION = "259"
+# v259: a Copa imprime em texto quando o bitmap sai em branco.
 # v258: destino separado para os cupons de refil na Cozinha Brotos.
 # v257: reserva temporaria por comanda e confirmacao por etiqueta na fila do Mana.
 # v256 (20/11/26): caixas .14 voltam para etiquetas 80x30 mm (gap aproximado de 3 mm); restaura
@@ -4348,8 +4349,15 @@ def salao_processar_recibo(pedido):
     if pedido.get("tipo") == "bebidas" and destino not in ("copa", "copa_refis"): raise ValueError("Bebida fora da copa")
     if pedido.get("tipo") in ("resumo","fiscal") and destino != "caixa_salao": raise ValueError("Conta fora do caixa")
     if pedido.get("tipo") not in ("bebidas","resumo","fiscal"): raise ValueError("Tipo inválido")
-    img = salao_fiscal_img(pedido.get("url")) if pedido.get("tipo") == "fiscal" else salao_resumo_img(pedido)
-    blocos = list(salao_imagem_blocos(img))
+    if destino == "copa":
+        blocos = [salao_copa_texto(pedido)]
+        protocolo = "texto"
+        dimensoes = ""
+    else:
+        img = salao_fiscal_img(pedido.get("url")) if pedido.get("tipo") == "fiscal" else salao_resumo_img(pedido)
+        blocos = list(salao_imagem_blocos(img))
+        protocolo = "gs-star-24"
+        dimensoes = f"; imagem={img.width}x{img.height}"
     with _print_lock, socket.create_connection((ip,9100),timeout=8) as sock:
         sock.settimeout(30)
         for n, bloco in enumerate(blocos):
@@ -4359,9 +4367,8 @@ def salao_processar_recibo(pedido):
         # Finaliza o envio sem abandonar bytes ainda na camada TCP.
         try: sock.shutdown(socket.SHUT_WR)
         except OSError: pass
-    protocolo = "gs-star-24"
     sofia_evento("salao_enviado", fila_id=pedido.get("id"), impressora=ip,
-                 detalhe=f"{destino}; protocolo={protocolo}; blocos={len(blocos)}; bytes={sum(map(len,blocos))}; imagem={img.width}x{img.height}")
+                 detalhe=f"{destino}; protocolo={protocolo}; blocos={len(blocos)}; bytes={sum(map(len,blocos))}{dimensoes}")
     log(f"  SALAO: enviado {pedido.get('tipo')} #{pedido.get('id')} -> {destino} ({ip}); {protocolo}")
 
 class RitmoFila:

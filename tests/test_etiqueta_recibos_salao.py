@@ -28,11 +28,12 @@ class Recibos(unittest.TestCase):
    conexao.assert_called_once_with(('192.168.1.250',9100),timeout=8)
    sock=conexao.return_value.__enter__.return_value
    blocos=[c.args[0] for c in sock.sendall.call_args_list]
-   self.assertEqual(blocos[0],b'\x1b@')
-   self.assertEqual(blocos[-1],b'\n\n\n\x1bm')
-   self.assertTrue(all(b.startswith(b'\x1d*') and b.endswith(b'\x1d/\x00') for b in blocos[1:-1]))
-   self.assertTrue(all(len(b) < 2048 for b in blocos))
-   self.assertEqual(sum(b.count(b'\x1bm') for b in (blocos[0],blocos[-1])),1)
+   self.assertEqual(len(blocos),1)
+   self.assertTrue(blocos[0].startswith(b'\x1b@'))
+   self.assertIn(b'Mesa 1',blocos[0])
+   self.assertIn(b'Coca-Cola',blocos[0])
+   self.assertIn(b'copos: 1',blocos[0].lower())
+   self.assertEqual(blocos[0].count(b'\x1bm'),1)
    sock.shutdown.assert_called_once()
  def test_copa_blocos_preservam_todos_os_pixels_e_acentos(self):
   # Decodificador independente do protocolo compara a imagem inteira, incluindo
@@ -67,7 +68,7 @@ class Recibos(unittest.TestCase):
   self.assertEqual(blocos[2][4+3],128)
  def test_copa_falha_no_envio_nao_registra_sucesso(self):
   with patch('socket.create_connection') as conexao,patch.object(mod,'sofia_evento') as evento,patch.object(mod.time,'sleep'):
-   conexao.return_value.__enter__.return_value.sendall.side_effect=[None,OSError('conexao interrompida')]
+   conexao.return_value.__enter__.return_value.sendall.side_effect=OSError('conexao interrompida')
    with self.assertRaises(OSError): mod.salao_processar_recibo({'tipo':'bebidas','destino':'copa','itens':[]})
    evento.assert_not_called()
  def test_copa_destaca_mesa_produto_e_copos_sem_cortar(self):
