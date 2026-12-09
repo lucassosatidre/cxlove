@@ -4,7 +4,8 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "261"
+VERSION = "262"
+# v262: Copa no modelo 3 (quantidade na frente, copos + hora + garcom no rodape); fracao 1/3 grande na etiqueta da pizza.
 # v261: etiqueta da pizza do salao = "44  BEATRIZ" (numero + cliente), hora embaixo.
 # v260: Copa em texto sem "?" no lugar dos acentos (Agua com Gas).
 # v259: a Copa imprime em texto quando o bitmap sai em branco.
@@ -3010,12 +3011,12 @@ def gerar_etiqueta_mesa(mesa, display_i, idx, total, nome_conta="", hora="", lar
     # v261: "44  BEATRIZ" (sem a palavra MESA); hora vai para baixo, na coluna do QR.
     num = _mesa_txt(mesa).replace("MESA", "").strip()
     cliente = str(nome_conta or "").strip()
-    f_meta = _prod_fonte_bold(19)
-    lim = (x1 - x0) - (w("9/9", f_meta) + 10 if total and total > 1 else 0)
+    frac = f"{idx}/{total}" if total and total > 1 else ""
     def _cab(t):
         for tam in range(48, 22, -1):
             f = _prod_fonte_bold(tam)
-            if w(t, f) <= lim and h(t, f) <= cab_h - 4: return f
+            extra = w(frac, f) + 16 if frac else 0
+            if w(t, f) + extra <= (x1 - x0) and h(t, f) <= cab_h - 4: return f
         return None
     mesa_txt = f"{num}  {cliente}".strip() if num else (cliente or "MESA")
     f_cab = _cab(mesa_txt)
@@ -3026,7 +3027,7 @@ def gerar_etiqueta_mesa(mesa, display_i, idx, total, nome_conta="", hora="", lar
     f_cab = f_cab or _prod_fonte_bold(24)
     ym = margem_t + cab_h // 2
     draw.text((x0, ym), mesa_txt, fill=tinta, font=f_cab, anchor="lm", stroke_width=traco, stroke_fill=tinta)
-    if total and total>1: draw.text((x1,ym),f"{idx}/{total}",fill=tinta,font=f_meta,anchor="rm",stroke_width=traco,stroke_fill=tinta)
+    if frac: draw.text((x1,ym),frac,fill=tinta,font=f_cab,anchor="rm",stroke_width=traco,stroke_fill=tinta)
     y = margem_t + cab_h
     draw.line([(x0, y), (x1, y)], fill=tinta, width=3)
     y += 4
@@ -4260,24 +4261,57 @@ def salao_resumo_img(pedido):
     return img
 
 def salao_copa_texto(pedido):
-    """Comanda legível na MP-4200 TH sem transmitir bitmap raster."""
+    """v262 modelo 3: '34  FABRICIO' grande; '2  COCA COLA' grande + tamanho pequeno;
+    rodape 'COPOS: 3' com hora e garcom a direita. Texto puro na MP-4200 TH (48 colunas)."""
     import textwrap
     import unicodedata
 
     def ascii_seguro(valor):
-        texto = str(valor).replace("—", "-").replace("·", "-")
+        texto = str(valor).replace("—", "-").replace("–", "-").replace("·", "-")
         texto = "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c))
         return texto.encode("ascii", "replace")
 
-    linhas = salao_recibo_linhas(pedido)
+    GRANDE, NEGRITO, NORMAL = b"\x1b\x21\x38", b"\x1b\x21\x08", b"\x1b\x21\x00"
+    COL = 48
     saida = bytearray(b"\x1b@")
-    for n, linha in enumerate(linhas):
-        destaque = n == 1 or n >= 3 and (not linha.startswith("  ") or linha.strip().lower().startswith("copos:"))
-        largura = 22 if destaque else 42
-        modo = b"\x1b\x21\x38" if destaque else b"\x1b\x21\x00"
-        for trecho in textwrap.wrap(linha.strip(), width=largura, break_long_words=True) or [""]:
-            saida.extend(modo + ascii_seguro(trecho) + b"\n")
-    saida.extend(b"\x1b\x21\x00\n\n\n\x1bm")
+    def linha(modo, texto, largura):
+        for t in textwrap.wrap(str(texto).strip(), width=largura, break_long_words=True) or [""]:
+            saida.extend(modo + ascii_seguro(t) + b"\n")
+
+    num = mesa_real({"cliente_nome": pedido.get("cliente"), "id_sale": pedido.get("id_sale")})
+    cliente = _mesa_cliente(pedido.get("cliente"))
+    linha(GRANDE, f"{num}  {cliente}".strip() or str(pedido.get("cliente") or "SALAO"), 24)
+    saida.extend(NORMAL + b"=" * COL + b"\n")
+
+    copos, garcom = 0, ""
+    for it in pedido.get("itens") or []:
+        if it.get("cancelado"): continue
+        garcom = garcom or str(it.get("garcom_nome") or "").split(" ")[0]
+        nome = re.sub(r"\s+", " ", str(it.get("nome") or "")).strip()
+        if it.get("tipo") == "obs" or (it.get("tipo") == "outro" and re.match(r"(?i)^obs:", nome)):
+            nota = re.sub(r"(?i)^obs:\s*", "", nome)
+            if ":" in nota: nota = nota.split(":", 1)[1].strip()
+            m = re.search(r"(?i)(\d+)\s*copo", nota)
+            if m:
+                copos += int(m.group(1))
+                nota = re.sub(r"(?i),?\s*\d+\s*copo(?:\(s\)|s)?", "", nota).strip(" ,;-")
+            if nota: linha(NORMAL, "   " + nota, COL - 3)
+            continue
+        tam = ""
+        m = re.search(r"\s*(\d+(?:[.,]\d+)?\s*(?:ml|l|lt|litros?))\s*$", nome, re.I)
+        if m: tam, nome = m.group(1), nome[:m.start()].strip()
+        pago = "PAGO " if it.get("pago") else ""
+        linha(GRANDE, f"{it.get('qty', 1)}  {pago}{nome.upper()}", 24)
+        if tam: linha(NORMAL, "   " + tam, COL - 3)
+    if not garcom:
+        garcom = re.split(r"\s+[-—]\s+", str(pedido.get("titulo") or ""))[-1].split(" ")[0] if "-" in str(pedido.get("titulo") or "").replace("—", "-") else ""
+
+    saida.extend(NORMAL + b"=" * COL + b"\n")
+    esq = f"COPOS: {copos}" if copos else ""
+    dir_ = " ".join(x for x in (_mesa_hora(pedido.get("hora")), garcom) if x)
+    esp = max(1, COL - len(esq) - len(dir_))
+    saida.extend(NEGRITO + ascii_seguro(esq) + NORMAL + ascii_seguro(" " * esp + dir_) + b"\n")
+    saida.extend(NORMAL + b"\n\n\n\x1bm")
     return bytes(saida)
 
 DANFE_LEGIBILIDADE = """<style id="provisao-danfe-legibilidade">
