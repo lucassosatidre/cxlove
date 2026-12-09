@@ -4,7 +4,8 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "259"
+VERSION = "260"
+# v260: Copa em texto sem "?" no lugar dos acentos (Agua com Gas).
 # v259: a Copa imprime em texto quando o bitmap sai em branco.
 # v258: destino separado para os cupons de refil na Cozinha Brotos.
 # v257: reserva temporaria por comanda e confirmacao por etiqueta na fila do Mana.
@@ -4245,7 +4246,8 @@ def salao_copa_texto(pedido):
 
     def ascii_seguro(valor):
         texto = str(valor).replace("—", "-").replace("·", "-")
-        return unicodedata.normalize("NFKD", texto).encode("ascii", "replace")
+        texto = "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c))
+        return texto.encode("ascii", "replace")
 
     linhas = salao_recibo_linhas(pedido)
     saida = bytearray(b"\x1b@")
