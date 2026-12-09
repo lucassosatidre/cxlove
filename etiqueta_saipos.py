@@ -4,7 +4,8 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "260"
+VERSION = "261"
+# v261: etiqueta da pizza do salao = "44  BEATRIZ" (numero + cliente), hora embaixo.
 # v260: Copa em texto sem "?" no lugar dos acentos (Agua com Gas).
 # v259: a Copa imprime em texto quando o bitmap sai em branco.
 # v258: destino separado para os cupons de refil na Cozinha Brotos.
@@ -2923,6 +2924,12 @@ def _mesa_txt(v):
     m = re.match(r'^(\d+)', t)
     return f"MESA {m.group(1)}" if m else "MESA"
 
+def _mesa_cliente(cliente_nome):
+    """'Mesa 44 · Beatriz Souza' -> 'BEATRIZ'; sem nome -> ''."""
+    t = re.sub(r'\s+', ' ', str(cliente_nome or "")).strip()
+    t = re.sub(r'(?i)^mesa\s*:?\s*\d+(?:[.,]\d+)?\s*[·\-–—:]*\s*', '', t)
+    return (t.split(" ")[0] if t else "").upper()
+
 def mesa_real(pedido):
     """Número de mesa operacional: nunca usa senha S4 como mesa."""
     for texto, padrao in ((pedido.get("id_sale"), r"^MESA-(\d+)(?:-|$)"),
@@ -3000,20 +3007,31 @@ def gerar_etiqueta_mesa(mesa, display_i, idx, total, nome_conta="", hora="", lar
 
     # Mesa em fonte própria: horário/ordem não reduzem sua legibilidade.
     cab_h = int((alt - margem_t - margem_b) * 0.28)
-    mesa_txt = _mesa_txt(mesa)
-    f_cab = _prod_fonte_bold(36)
-    for tam in range(48, 24, -1):
-        f = _prod_fonte_bold(tam)
-        if w(mesa_txt,f) <= (x1-x0)*.68 and h(mesa_txt,f)<=cab_h-4:
-            f_cab=f;break
+    # v261: "44  BEATRIZ" (sem a palavra MESA); hora vai para baixo, na coluna do QR.
+    num = _mesa_txt(mesa).replace("MESA", "").strip()
+    cliente = str(nome_conta or "").strip()
+    f_meta = _prod_fonte_bold(19)
+    lim = (x1 - x0) - (w("9/9", f_meta) + 10 if total and total > 1 else 0)
+    def _cab(t):
+        for tam in range(48, 22, -1):
+            f = _prod_fonte_bold(tam)
+            if w(t, f) <= lim and h(t, f) <= cab_h - 4: return f
+        return None
+    mesa_txt = f"{num}  {cliente}".strip() if num else (cliente or "MESA")
+    f_cab = _cab(mesa_txt)
+    while not f_cab and cliente:
+        cliente = cliente[:-1]
+        mesa_txt = f"{num}  {cliente}".strip()
+        f_cab = _cab(mesa_txt)
+    f_cab = f_cab or _prod_fonte_bold(24)
     ym = margem_t + cab_h // 2
     draw.text((x0, ym), mesa_txt, fill=tinta, font=f_cab, anchor="lm", stroke_width=traco, stroke_fill=tinta)
-    f_meta = _prod_fonte_bold(19)
-    if hora: draw.text((x1,margem_t+12),hora,fill=tinta,font=f_meta,anchor="rm",stroke_width=traco,stroke_fill=tinta)
-    if total and total>1: draw.text((x1,margem_t+cab_h-12),f"{idx}/{total}",fill=tinta,font=f_meta,anchor="rm",stroke_width=traco,stroke_fill=tinta)
+    if total and total>1: draw.text((x1,ym),f"{idx}/{total}",fill=tinta,font=f_meta,anchor="rm",stroke_width=traco,stroke_fill=tinta)
     y = margem_t + cab_h
     draw.line([(x0, y), (x1, y)], fill=tinta, width=3)
     y += 4
+    if hora:
+        draw.text((x0, y), hora, fill=tinta, font=_prod_fonte_bold(22), anchor="la", stroke_width=traco, stroke_fill=tinta)
 
     # --- QR embaixo a esquerda, preto no BRANCO (a pistola nao le QR invertido com seguranca) ---
     tx = x0
@@ -3177,6 +3195,7 @@ def mesa_processar_pendentes(pendentes, pc):
             _mesa_confirmar_envio(reserva, enviadas)
             ok, n = imprimir_etiquetas_mesa(
                 mesa, display, hora=_mesa_hora(c.get("received_at")), origem="MANA",
+                nome_conta=_mesa_cliente(c.get("cliente_nome")),
                 seq=c.get("pizza_seq"), total=c.get("pizza_total"),
                 qr=c.get("etiqueta_qr") or etiqueta_mesa_qr(cid), enviadas=enviadas,
                 confirmar_envio=lambda i: _mesa_confirmar_envio(reserva, i),
@@ -3715,6 +3734,7 @@ def processar_sofia_mesa(pedido):
         mesa = mesa_real(pedido)
         display = mesa_display_do_mana(pedido.get("itens"))
         ok, n = imprimir_etiquetas_mesa(mesa, display, hora=_mesa_hora(pedido.get("received_at")),
+                                        nome_conta=_mesa_cliente(pedido.get("cliente_nome") or pedido.get("cliente")),
                                         origem="MANA/REIMP", pedido=pedido,
                                         seq=pedido.get("pizza_seq"), total=pedido.get("pizza_total"),
                                         qr=etiqueta_mesa_qr(pedido.get("reimpressao_comanda")))
