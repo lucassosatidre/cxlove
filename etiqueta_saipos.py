@@ -4,7 +4,9 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "263"
+VERSION = "264"
+# v264: etiqueta de MESA do pote dip: "POTE DIP" em cima e o sabor embaixo (quebrando linha), na mesma
+#   letra grande da pizza. Antes "POTE DIP CHOCOLATE AO LEITE" numa linha so saia com letra miuda.
 # v263: duas etiquetas seguidas na .24 (2 pizzas do salao no mesmo envio) saia so a ultima: o teste de
 #   vida abria a porta 9100 logo depois do envio anterior e a Elgin descartava a etiqueta em curso (saia em branco).
 #   Agora cada etiqueta espera a fila do Windows esvaziar + folga, e o teste de vida nao abre a 9100 logo apos um envio.
@@ -3035,7 +3037,12 @@ def gerar_etiqueta_mesa(mesa, display_i, idx, total, nome_conta="", hora="", lar
     item = next((d for d in display_i if d["tipo"] in ("caixa_salgada", "caixa_doce", "dip")), display_i[0])
     produto = _mesa_nome_produto(item)
     linhas = []
-    if item.get("tipo") != "dip":
+    if item.get("tipo") == "dip":
+        # v264: "POTE DIP" em cima e o sabor embaixo, na mesma letra grande da pizza
+        sabor_dip = produto[len("POTE DIP"):].strip()
+        produto = "POTE DIP"
+        if sabor_dip: linhas.append(sabor_dip)
+    else:
         for sab in (item.get("sabores") or []):
             linhas.append(re.sub(r'\s+', ' ', str(sab)).strip())
     for d in display_i:
