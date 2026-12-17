@@ -4,7 +4,10 @@ Pizzaria Estrela da Ilha
 v14.5 - Ordem fixa na coluna direita: outros -> brotos (penultimo) -> bebidas (ultimo)
 """
 
-VERSION = "262"
+VERSION = "263"
+# v263: duas etiquetas seguidas na .24 (2 pizzas do salao no mesmo envio) saia so a ultima: o teste de
+#   vida abria a porta 9100 logo depois do envio anterior e a Elgin descartava a etiqueta em curso (saia em branco).
+#   Agora cada etiqueta espera a fila do Windows esvaziar + folga, e o teste de vida nao abre a 9100 logo apos um envio.
 # v262: Copa no modelo 3 (quantidade na frente, copos + hora + garcom no rodape); fracao 1/3 grande na etiqueta da pizza.
 # v261: etiqueta da pizza do salao = "44  BEATRIZ" (numero + cliente), hora embaixo.
 # v260: Copa em texto sem "?" no lugar dos acentos (Agua com Gas).
@@ -2566,8 +2569,13 @@ def _impressora_para(ip, fallback=None, etiqueta=""):
 CAIXAS_NA_PRODUCAO = "nunca"    # v209: .14 consertada (25/09) — caixas de volta na .14
 _vida_ip = {}   # ip -> (quando_testou, respondeu)
 
+_ultimo_envio_ip = {}   # v263: ip -> quando o ultimo trabalho foi entregue a impressora
+JANELA_SEM_TESTE_S = 8   # logo apos um envio, a porta 9100 nao e' aberta (a Elgin descarta o trabalho em curso)
+
 def _ip_responde(ip, porta=9100, timeout=1.5, cache_s=60):
     agora = time.time()
+    if porta == 9100 and agora - _ultimo_envio_ip.get(ip, 0) < JANELA_SEM_TESTE_S:
+        return True   # acabou de receber trabalho: esta viva, e testar agora estragaria a etiqueta
     c = _vida_ip.get(ip)
     if c and agora - c[0] < cache_s:
         return c[1]
@@ -2848,7 +2856,12 @@ def imprimir_etiqueta_producao(img, printer_name, copias=1):
                 hdc.StartDoc("Etiqueta CO Love"); hdc.StartPage()
                 dib.draw(hdc.GetHandleOutput(), (0, 0, aw, ah))
                 hdc.EndPage(); hdc.EndDoc()
+                _ultimo_envio_ip[IP_IMPRESSORA_PRODUCAO] = time.time()
                 time.sleep(0.2)
+            # v263: so libera a proxima etiqueta quando o Windows entregou tudo a Elgin, mais uma folga
+            _aguardar_fila_vazia(printer_name)
+            _ultimo_envio_ip[IP_IMPRESSORA_PRODUCAO] = time.time()
+            time.sleep(FOLGA_APOS_ETIQUETA_S)
             log(f"  Impresso OK producao x{copias} ({printer_name}) area {aw}x{ah}px")
             return True
         except Exception as e:
@@ -2857,6 +2870,33 @@ def imprimir_etiqueta_producao(img, printer_name, copias=1):
         finally:
             try: hdc.DeleteDC()
             except: pass
+
+FOLGA_APOS_ETIQUETA_S = 0.8   # v263: tempo da Elgin terminar de puxar/imprimir a etiqueta antes da proxima
+
+def _aguardar_fila_vazia(printer_name, limite_s=15):
+    """v263: espera o spooler do Windows entregar todos os trabalhos da impressora (sem abrir a 9100).
+    Devolve True quando a fila esvaziou dentro do limite."""
+    try:
+        import win32print
+    except ImportError:
+        return True
+    fim = time.time() + limite_s
+    h = None
+    try:
+        h = win32print.OpenPrinter(printer_name)
+        while time.time() < fim:
+            if not win32print.EnumJobs(h, 0, 20, 1):
+                return True
+            time.sleep(0.2)
+        log(f"  AVISO: fila de {printer_name} nao esvaziou em {limite_s}s")
+        return False
+    except Exception as e:
+        log(f"  fila de {printer_name} nao consultada: {e}")
+        return True
+    finally:
+        if h is not None:
+            try: win32print.ClosePrinter(h)
+            except Exception: pass
 
 def _imprimir_dib(img, printer_name, larg, alt):
     """Print cru de uma imagem num DC de impressora (sem _print_lock; ja deve estar travado)."""
